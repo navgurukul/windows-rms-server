@@ -7,6 +7,7 @@ router.post('/sync-ngo', AFEController.syncNGO);
 router.post('/check-device', AFEController.checkDeviceStatus);
 router.post('/reconcile-device', AFEController.reconcileDevice);
 router.post('/sync', AFEController.syncAfeData);
+router.post('/reconcile-sessions', AFEController.reconcileSessions);
 router.post('/backfill-historical', AFEController.backfillHistoricalData);
 router.get('/overview', AFEController.getOverview);
 router.get('/details', AFEController.getDetails);
