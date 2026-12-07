@@ -3,6 +3,138 @@ const DeviceModel = require('../models/deviceModel');
 const NGOModel = require('../models/ngoModel');
 const { Parser } = require('json2csv');
 const SamaSchoolService = require('../utils/samaSchoolService');
+const {
+    extractSessionPrefix,
+    normalizeSessionFields,
+    findExistingSessionByNaturalKey,
+    createDailySequenceAllocator,
+    diffSessionPayload,
+    isSessionInTimeWindow,
+} = require('../utils/afeSessionUtils');
+
+const insertAfeDetailRow = async (client, sessionId, n) => {
+    const result = await client.query(
+        `INSERT INTO afe_details
+        (ngo_id, device_id, session_id, country_code, distribution_channel_host_id, data_collection_method, partner_name, session_date,
+         session_start_date, session_end_date, session_start_time, session_stop_time,
+         academic_year, month_name, state, city, district, district_code, zipcode_postal_code, school_udise, school_name, school_type,
+         grade, student_count, student_dummy_id, class_section, unit_type, tour_type, module_id, module_name, language,
+         delivery_model, session_duration_minutes, csat_avg, itp_avg, nps_score, response_rate_percentage,
+         video_completion_rate, quiz_accuracy_percentage, avg_watch_time_seconds, videos_completed_count,
+         quizzes_completed_count, total_questions_answered, correct_answers_count, session_completed_flag,
+         completion_percentage, total_watch_time_seconds, avg_playback_speed, pause_count_total, seek_count_total,
+         facilitator_name, teacher_confidence_rating, teacher_feedback_text, implementation_challenges,
+         device_type, platform_os, platform_version, app_version, network_type, data_source, submission_date, avatar_name,
+         overall_rating, explore_career_rating, see_more_tours_rating)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
+                $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39,
+                $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58,
+                $59, $60, $61, $62, $63, $64, $65)
+        RETURNING id, session_id`,
+        [
+            n.ngo_id, n.device_id, sessionId, n.country_code, n.distribution_channel_host_id, n.data_collection_method, n.partner_name, n.session_date,
+            n.session_start_date, n.session_end_date, n.session_start_time, n.session_stop_time,
+            n.academic_year, n.month_name, n.state, n.city, n.district, n.district_code, n.zipcode_postal_code, n.school_udise, n.school_name, n.school_type,
+            n.grade, n.student_count, n.student_dummy_id, n.class_section, n.unit_type, n.tour_type, n.module_id, n.module_name, n.language,
+            n.delivery_model, n.session_duration_minutes, n.csat_avg, n.itp_avg, n.nps_score, n.response_rate_percentage,
+            n.video_completion_rate, n.quiz_accuracy_percentage, n.avg_watch_time_seconds, n.videos_completed_count,
+            n.quizzes_completed_count, n.total_questions_answered, n.correct_answers_count, n.session_completed_flag,
+            n.completion_percentage, n.total_watch_time_seconds, n.avg_playback_speed, n.pause_count_total, n.seek_count_total,
+            n.facilitator_name, n.teacher_confidence_rating, n.teacher_feedback_text, n.implementation_challenges,
+            n.device_type, n.platform_os, n.platform_version, n.app_version, n.network_type, n.data_source, n.submission_date, n.avatar_name,
+            n.overall_rating, n.explore_career_rating, n.see_more_tours_rating,
+        ]
+    );
+    return result.rows[0];
+};
+
+const updateAfeDetailRowById = async (client, rowId, n) => {
+    const result = await client.query(
+        `UPDATE afe_details SET
+            ngo_id = COALESCE($1, ngo_id),
+            device_id = COALESCE($2, device_id),
+            country_code = COALESCE($3, country_code),
+            distribution_channel_host_id = COALESCE($4, distribution_channel_host_id),
+            data_collection_method = $5,
+            partner_name = $6,
+            session_date = $7,
+            session_start_date = COALESCE($8, session_start_date),
+            session_end_date = COALESCE($9, session_end_date),
+            session_start_time = COALESCE($10, session_start_time),
+            session_stop_time = COALESCE($11, session_stop_time),
+            academic_year = $12,
+            month_name = $13,
+            state = $14,
+            city = $15,
+            district = $16,
+            district_code = $17,
+            zipcode_postal_code = COALESCE($18, zipcode_postal_code),
+            school_udise = $19,
+            school_name = $20,
+            school_type = $21,
+            grade = $22,
+            student_count = $23,
+            student_dummy_id = $24,
+            class_section = $25,
+            unit_type = $26,
+            tour_type = $27,
+            module_id = $28,
+            module_name = $29,
+            language = $30,
+            delivery_model = $31,
+            session_duration_minutes = $32,
+            csat_avg = $33,
+            itp_avg = $34,
+            nps_score = $35,
+            response_rate_percentage = $36,
+            video_completion_rate = $37,
+            quiz_accuracy_percentage = $38,
+            avg_watch_time_seconds = $39,
+            videos_completed_count = $40,
+            quizzes_completed_count = $41,
+            total_questions_answered = $42,
+            correct_answers_count = $43,
+            session_completed_flag = $44,
+            completion_percentage = $45,
+            total_watch_time_seconds = $46,
+            avg_playback_speed = $47,
+            pause_count_total = $48,
+            seek_count_total = $49,
+            facilitator_name = $50,
+            teacher_confidence_rating = $51,
+            teacher_feedback_text = $52,
+            implementation_challenges = $53,
+            device_type = $54,
+            platform_os = $55,
+            platform_version = $56,
+            app_version = $57,
+            network_type = $58,
+            data_source = $59,
+            submission_date = $60,
+            avatar_name = $61,
+            overall_rating = $62,
+            explore_career_rating = $63,
+            see_more_tours_rating = $64,
+            updated_at = CURRENT_TIMESTAMP
+         WHERE id = $65
+         RETURNING id, session_id`,
+        [
+            n.ngo_id, n.device_id, n.country_code, n.distribution_channel_host_id, n.data_collection_method, n.partner_name, n.session_date,
+            n.session_start_date, n.session_end_date, n.session_start_time, n.session_stop_time,
+            n.academic_year, n.month_name, n.state, n.city, n.district, n.district_code, n.zipcode_postal_code, n.school_udise, n.school_name, n.school_type,
+            n.grade, n.student_count, n.student_dummy_id, n.class_section, n.unit_type, n.tour_type, n.module_id, n.module_name, n.language,
+            n.delivery_model, n.session_duration_minutes, n.csat_avg, n.itp_avg, n.nps_score, n.response_rate_percentage,
+            n.video_completion_rate, n.quiz_accuracy_percentage, n.avg_watch_time_seconds, n.videos_completed_count,
+            n.quizzes_completed_count, n.total_questions_answered, n.correct_answers_count, n.session_completed_flag,
+            n.completion_percentage, n.total_watch_time_seconds, n.avg_playback_speed, n.pause_count_total, n.seek_count_total,
+            n.facilitator_name, n.teacher_confidence_rating, n.teacher_feedback_text, n.implementation_challenges,
+            n.device_type, n.platform_os, n.platform_version, n.app_version, n.network_type, n.data_source, n.submission_date, n.avatar_name,
+            n.overall_rating, n.explore_career_rating, n.see_more_tours_rating,
+            rowId,
+        ]
+    );
+    return result.rows[0];
+};
 
 const formatDateToDDMMYYYY = (dateStr) => {
     if (!dateStr) return '';
@@ -386,13 +518,28 @@ const AFEController = {
 
             // If matched in RMS devices table, update the serial number and mac address
             if (matchedDevice) {
-                await client.query(
-                    `UPDATE devices SET
-                        serial_number = $1,
-                        mac_address = COALESCE($2, mac_address)
-                     WHERE id = $3`,
-                    [cleanSerial, macAddress || matchedDevice.mac_address, matchedDevice.id]
+                const serialConflict = await client.query(
+                    `SELECT id FROM devices WHERE serial_number = $1 AND id != $2 LIMIT 1`,
+                    [cleanSerial, matchedDevice.id]
                 );
+
+                if (serialConflict.rows.length > 0) {
+                    console.warn(`[AFE] Skipping serial_number update for device ${matchedDevice.id}: serial ${cleanSerial} already belongs to device ${serialConflict.rows[0].id}`);
+                    if (macAddress && macAddress !== matchedDevice.mac_address) {
+                        await client.query(
+                            `UPDATE devices SET mac_address = $1 WHERE id = $2`,
+                            [macAddress, matchedDevice.id]
+                        );
+                    }
+                } else {
+                    await client.query(
+                        `UPDATE devices SET
+                            serial_number = $1,
+                            mac_address = COALESCE($2, mac_address)
+                         WHERE id = $3`,
+                        [cleanSerial, macAddress || matchedDevice.mac_address, matchedDevice.id]
+                    );
+                }
             }
 
             // 2. Upsert into afe_devices
@@ -552,7 +699,7 @@ const AFEController = {
                 );
             }
 
-            // 3. Update existing records in afe_details
+            // 3. Update existing records in afe_details (never overwrite another device's ownership)
             let updatedCount = 0;
             const updateRes = await client.query(
                 `UPDATE afe_details
@@ -566,7 +713,8 @@ const AFEController = {
                      district_code = $8,
                      school_type = COALESCE($9, school_type),
                      updated_at = CURRENT_TIMESTAMP
-                 WHERE session_id = ANY($10)`,
+                 WHERE session_id = ANY($10)
+                   AND (device_id IS NULL OR device_id = $1)`,
                 [deviceId, ngoId, schoolName, schoolUdise, state, city, district, districtCode, schoolType, sessionIds]
             );
             updatedCount = updateRes.rowCount;
@@ -733,13 +881,20 @@ const AFEController = {
                 );
             }
 
-            // 3. Upsert sessions (idempotent via unique constraint on session_id)
+            // 3. Upsert sessions using natural-key idempotency + universal per-day sequence allocation
             // Pre-resolve school fields for each unique UDISE in the batch
             const udiseCache = new Map();
             if (Object.keys(resolvedFields).length > 0 && sessionUdise) {
                 udiseCache.set(sessionUdise, resolvedFields);
             }
             const syncedIds = [];
+            const sessionIdMap = {};
+
+            // Lock all session dates in this batch (sorted ascending) for atomic per-day sequence allocation
+            const sequenceAllocator = await createDailySequenceAllocator(
+                client,
+                sessions.map((s) => s.sessionDate)
+            );
 
             for (const session of sessions) {
                 const sessionPartnerName = resolvedPartnerName;
@@ -777,160 +932,30 @@ const AFEController = {
                     }
                     if (sessionSchoolFields.distributionChannelHostId) session.distributionChannelHostId = sessionSchoolFields.distributionChannelHostId;
                 }
-                const result = await client.query(
-                    `INSERT INTO afe_details
-                    (ngo_id, device_id, session_id, country_code, distribution_channel_host_id, data_collection_method, partner_name, session_date,
-                     session_start_date, session_end_date, session_start_time, session_stop_time,
-                     academic_year, month_name, state, city, district, district_code, zipcode_postal_code, school_udise, school_name, school_type,
-                     grade, student_count, student_dummy_id, class_section, unit_type, tour_type, module_id, module_name, language,
-                     delivery_model, session_duration_minutes, csat_avg, itp_avg, nps_score, response_rate_percentage,
-                     video_completion_rate, quiz_accuracy_percentage, avg_watch_time_seconds, videos_completed_count,
-                     quizzes_completed_count, total_questions_answered, correct_answers_count, session_completed_flag,
-                     completion_percentage, total_watch_time_seconds, avg_playback_speed, pause_count_total, seek_count_total,
-                     facilitator_name, teacher_confidence_rating, teacher_feedback_text, implementation_challenges,
-                     device_type, platform_os, platform_version, app_version, network_type, data_source, submission_date, avatar_name,
-                     overall_rating, explore_career_rating, see_more_tours_rating)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-                            $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39,
-                            $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58,
-                            $59, $60, $61, $62, $63, $64, $65)
-                    ON CONFLICT (session_id)
-                    DO UPDATE SET
-                        ngo_id = COALESCE(EXCLUDED.ngo_id, afe_details.ngo_id),
-                        device_id = COALESCE(EXCLUDED.device_id, afe_details.device_id),
-                        country_code = COALESCE(EXCLUDED.country_code, afe_details.country_code),
-                        distribution_channel_host_id = COALESCE(EXCLUDED.distribution_channel_host_id, afe_details.distribution_channel_host_id),
-                        data_collection_method = EXCLUDED.data_collection_method,
-                        partner_name = EXCLUDED.partner_name,
-                        session_date = EXCLUDED.session_date,
-                        session_start_date = COALESCE(EXCLUDED.session_start_date, afe_details.session_start_date),
-                        session_end_date = COALESCE(EXCLUDED.session_end_date, afe_details.session_end_date),
-                        session_start_time = COALESCE(EXCLUDED.session_start_time, afe_details.session_start_time),
-                        session_stop_time = COALESCE(EXCLUDED.session_stop_time, afe_details.session_stop_time),
-                        academic_year = EXCLUDED.academic_year,
-                        month_name = EXCLUDED.month_name,
-                        state = EXCLUDED.state,
-                        city = EXCLUDED.city,
-                        district = EXCLUDED.district,
-                        district_code = EXCLUDED.district_code,
-                        zipcode_postal_code = COALESCE(EXCLUDED.zipcode_postal_code, afe_details.zipcode_postal_code),
-                        school_udise = EXCLUDED.school_udise,
-                        school_name = EXCLUDED.school_name,
-                        school_type = EXCLUDED.school_type,
-                        grade = EXCLUDED.grade,
-                        student_count = EXCLUDED.student_count,
-                        student_dummy_id = EXCLUDED.student_dummy_id,
-                        class_section = EXCLUDED.class_section,
-                        unit_type = EXCLUDED.unit_type,
-                        tour_type = EXCLUDED.tour_type,
-                        module_id = EXCLUDED.module_id,
-                        module_name = EXCLUDED.module_name,
-                        language = EXCLUDED.language,
-                        delivery_model = EXCLUDED.delivery_model,
-                        session_duration_minutes = EXCLUDED.session_duration_minutes,
-                        csat_avg = EXCLUDED.csat_avg,
-                        itp_avg = EXCLUDED.itp_avg,
-                        nps_score = EXCLUDED.nps_score,
-                        response_rate_percentage = EXCLUDED.response_rate_percentage,
-                        video_completion_rate = EXCLUDED.video_completion_rate,
-                        quiz_accuracy_percentage = EXCLUDED.quiz_accuracy_percentage,
-                        avg_watch_time_seconds = EXCLUDED.avg_watch_time_seconds,
-                        videos_completed_count = EXCLUDED.videos_completed_count,
-                        quizzes_completed_count = EXCLUDED.quizzes_completed_count,
-                        total_questions_answered = EXCLUDED.total_questions_answered,
-                        correct_answers_count = EXCLUDED.correct_answers_count,
-                        session_completed_flag = EXCLUDED.session_completed_flag,
-                        completion_percentage = EXCLUDED.completion_percentage,
-                        total_watch_time_seconds = EXCLUDED.total_watch_time_seconds,
-                        avg_playback_speed = EXCLUDED.avg_playback_speed,
-                        pause_count_total = EXCLUDED.pause_count_total,
-                        seek_count_total = EXCLUDED.seek_count_total,
-                        facilitator_name = EXCLUDED.facilitator_name,
-                        teacher_confidence_rating = EXCLUDED.teacher_confidence_rating,
-                        teacher_feedback_text = EXCLUDED.teacher_feedback_text,
-                        implementation_challenges = EXCLUDED.implementation_challenges,
-                        device_type = EXCLUDED.device_type,
-                        platform_os = EXCLUDED.platform_os,
-                        platform_version = EXCLUDED.platform_version,
-                        app_version = EXCLUDED.app_version,
-                        network_type = EXCLUDED.network_type,
-                        data_source = EXCLUDED.data_source,
-                        submission_date = EXCLUDED.submission_date,
-                        avatar_name = EXCLUDED.avatar_name,
-                        overall_rating = EXCLUDED.overall_rating,
-                        explore_career_rating = EXCLUDED.explore_career_rating,
-                        see_more_tours_rating = EXCLUDED.see_more_tours_rating,
-                        updated_at = CURRENT_TIMESTAMP
-                    RETURNING id`,
-                    [
-                        sessionNgoId,
-                        deviceId,
-                        session.sessionId,
-                        session.countryCode || 'IN',
-                        session.distributionChannelHostId || 'Sama Platform 1',
-                        session.dataCollectionMethod || 'Method 2 - Individual Tracking',
-                        sessionPartnerName,
-                        session.sessionDate,
-                        session.sessionStartDate || session.session_start_date || session.sessionDate || null,
-                        session.sessionEndDate || session.session_end_date || session.sessionDate || null,
-                        session.sessionStartTime || session.session_start_time || null,
-                        session.sessionStopTime || session.session_stop_time || null,
-                        session.academicYear,
-                        session.monthName,
-                        session.state,
-                        session.city || null,
-                        session.district,
-                        session.districtCode || null,
-                        session.zipcodePostalCode || session.zipcode_postal_code || '110001',
-                        session.schoolUdise || null,
-                        session.schoolName,
-                        session.schoolType || 'Government School',
-                        session.grade,
-                        session.studentCount || 1,
-                        session.studentDummyId,
-                        session.classSection || null,
-                        session.unitType || 'Modular AFE',
-                        session.tourType || 'Virtual',
-                        session.moduleId || session.module_id || null,
-                        session.moduleName || session.module_name || session.tourName || session.tourType || null,
-                        session.language || 'English',
-                        session.deliveryModel || 'Self-paced',
-                        session.sessionDurationMinutes || 0,
-                        session.csatAvg,
-                        session.itpAvg,
-                        session.npsScore,
-                        session.responseRatePercentage,
-                        session.videoCompletionRate,
-                        session.quizAccuracyPercentage,
-                        session.avgWatchTimeSeconds,
-                        session.videosCompletedCount,
-                        session.quizzesCompletedCount,
-                        session.totalQuestionsAnswered,
-                        session.correctAnswersCount,
-                        session.sessionCompletedFlag,
-                        session.completionPercentage,
-                        session.totalWatchTimeSeconds,
-                        session.avgPlaybackSpeed,
-                        session.pauseCountTotal,
-                        session.seekCountTotal,
-                        session.facilitatorName || null,
-                        session.teacherConfidenceRating,
-                        session.teacherFeedbackText || null,
-                        session.implementationChallenges || null,
-                        session.deviceType || 'Laptop',
-                        session.platformOs,
-                        session.platformVersion,
-                        session.appVersion,
-                        session.networkType,
-                        session.dataSource || 'Local DB',
-                        session.submissionDate,
-                        session.avatarName || null,
-                        session.overallRating ?? null,
-                        session.exploreCareerRating ?? null,
-                        session.seeMoreToursRating ?? null
-                    ]
-                );
-                syncedIds.push(result.rows[0].id);
+
+                const normalized = normalizeSessionFields(session, {
+                    ngoId: sessionNgoId,
+                    deviceId,
+                    partnerName: sessionPartnerName,
+                });
+
+                const existingRow = await findExistingSessionByNaturalKey(client, session);
+                let savedRow;
+
+                if (existingRow) {
+                    // Idempotent retry / re-sync for the same student & session: update in place keeping existing universal session_id
+                    savedRow = await updateAfeDetailRowById(client, existingRow.id, normalized);
+                } else {
+                    // Brand-new session: strip client-local sequence after _INDIV_ and assign next universal per-day sequence
+                    const prefix = extractSessionPrefix(session.sessionId, session);
+                    const universalSessionId = await sequenceAllocator.nextSessionId(session.sessionDate, prefix);
+                    savedRow = await insertAfeDetailRow(client, universalSessionId, normalized);
+                }
+
+                syncedIds.push(savedRow.id);
+                if (session.sessionId) {
+                    sessionIdMap[session.sessionId] = savedRow.session_id;
+                }
             }
 
             await client.query('COMMIT');
@@ -944,12 +969,209 @@ const AFEController = {
                 deviceId,
                 ngoId,
                 partnerName: resolvedPartnerName,
-                hasRms
+                hasRms,
+                sessionIdMap
             });
         } catch (error) {
             await client.query('ROLLBACK');
             console.error('[AFE] Error syncing learning data:', error);
             res.status(500).json({ error: 'Failed to sync AFE learning data' });
+        } finally {
+            client.release();
+        }
+    },
+
+    /**
+     * Reconcile/recover AFE sessions from localDB for a specific date-time range without overwriting other devices' data.
+     * POST /api/afe/reconcile-sessions
+     * Body: { ngoKey, serialNumber, macAddress, fromTimestamp?, toTimestamp?, dryRun?, sessions: [...] }
+     */
+    reconcileSessions: async (req, res) => {
+        const client = await pool.connect();
+
+        client.on('error', (err) => {
+            console.error('Postgres client unexpected error in reconcileSessions:', err);
+        });
+
+        try {
+            const { ngoKey, serialNumber, macAddress, fromTimestamp, toTimestamp, dryRun = false, sessions } = req.body;
+
+            if (!Array.isArray(sessions)) {
+                return res.status(400).json({ error: 'Missing required field: sessions[]' });
+            }
+
+            const isDryRun = dryRun === true || dryRun === 'true';
+
+            // 1. Resolve RMS device
+            const matchedDevice = await DeviceModel.fetchDeviceByIdentifiers(macAddress, serialNumber);
+            const deviceId = matchedDevice ? matchedDevice.id : null;
+            let ngoId = matchedDevice ? matchedDevice.ngo_id : null;
+
+            await client.query('BEGIN');
+
+            // 2. Resolve default school/NGO context from first session if present
+            const firstSession = sessions[0] || {};
+            const firstUdise = firstSession.schoolUdise || null;
+            const resolvedFields = await SamaSchoolService.resolveSchoolFields(firstUdise);
+            if (resolvedFields.ngoKey || resolvedFields.partnerName) {
+                const authNgo = await SamaSchoolService.resolveSchoolNgo(resolvedFields, client, NGOModel);
+                if (authNgo) {
+                    ngoId = authNgo.id;
+                    resolvedFields.ngoId = authNgo.id;
+                }
+            } else if (!ngoId && ngoKey) {
+                const ngoRes = await client.query('SELECT id FROM "NGOs" WHERE unique_key = $1', [ngoKey]);
+                if (ngoRes.rows.length > 0) ngoId = ngoRes.rows[0].id;
+            }
+
+            const resolvedPartnerName = 'Sama Digital Foundation';
+            const udiseCache = new Map();
+            if (Object.keys(resolvedFields).length > 0 && firstUdise) {
+                udiseCache.set(firstUdise, resolvedFields);
+            }
+
+            // Filter sessions to optional [fromTimestamp, toTimestamp] window
+            const eligibleSessions = [];
+            let skippedOutOfRange = 0;
+            for (const s of sessions) {
+                if (isSessionInTimeWindow(s, fromTimestamp, toTimestamp)) {
+                    eligibleSessions.push(s);
+                } else {
+                    skippedOutOfRange++;
+                }
+            }
+
+            const sequenceAllocator = !isDryRun
+                ? await createDailySequenceAllocator(client, eligibleSessions.map((s) => s.sessionDate))
+                : null;
+
+            const summary = {
+                totalReceived: sessions.length,
+                totalChecked: eligibleSessions.length,
+                skippedOutOfRange,
+                verifiedExact: 0,
+                fixedCorrupted: 0,
+                insertedMissing: 0,
+                failed: 0,
+            };
+            const details = [];
+
+            for (let idx = 0; idx < eligibleSessions.length; idx++) {
+                const session = { ...eligibleSessions[idx] };
+                const savepointName = `rec_sp_${idx}`;
+
+                try {
+                    await client.query(`SAVEPOINT ${savepointName}`);
+
+                    // Resolve authoritative SAMA school fields per session
+                    const thisUdise = session.schoolUdise || null;
+                    let sessionSchoolFields = {};
+                    let sessionNgoId = ngoId;
+
+                    if (thisUdise) {
+                        if (udiseCache.has(thisUdise)) {
+                            sessionSchoolFields = udiseCache.get(thisUdise);
+                        } else {
+                            sessionSchoolFields = await SamaSchoolService.resolveSchoolFields(thisUdise);
+                            if (sessionSchoolFields.ngoKey || sessionSchoolFields.partnerName) {
+                                const authNgo = await SamaSchoolService.resolveSchoolNgo(sessionSchoolFields, client, NGOModel);
+                                if (authNgo) sessionSchoolFields.ngoId = authNgo.id;
+                            }
+                            udiseCache.set(thisUdise, sessionSchoolFields);
+                        }
+
+                        if (sessionSchoolFields.ngoId) sessionNgoId = sessionSchoolFields.ngoId;
+                        if (sessionSchoolFields.schoolName) session.schoolName = sessionSchoolFields.schoolName;
+                        if (sessionSchoolFields.state) session.state = sessionSchoolFields.state;
+                        if (sessionSchoolFields.city) session.city = sessionSchoolFields.city;
+                        if (sessionSchoolFields.district) session.district = sessionSchoolFields.district;
+                        if (sessionSchoolFields.districtCode) session.districtCode = sessionSchoolFields.districtCode;
+                        if (sessionSchoolFields.zipcodePostalCode) {
+                            session.zipcodePostalCode = sessionSchoolFields.zipcodePostalCode;
+                            session.zipcode_postal_code = sessionSchoolFields.zipcodePostalCode;
+                        }
+                        if (sessionSchoolFields.distributionChannelHostId) {
+                            session.distributionChannelHostId = sessionSchoolFields.distributionChannelHostId;
+                        }
+                    }
+
+                    const normalized = normalizeSessionFields(session, {
+                        ngoId: sessionNgoId,
+                        deviceId,
+                        partnerName: resolvedPartnerName,
+                    });
+
+                    const existingRow = await findExistingSessionByNaturalKey(client, session);
+
+                    if (existingRow) {
+                        const { isExactMatch, diffs } = diffSessionPayload(existingRow, normalized);
+                        if (isExactMatch) {
+                            summary.verifiedExact++;
+                        } else {
+                            if (!isDryRun) {
+                                await updateAfeDetailRowById(client, existingRow.id, normalized);
+                            }
+                            summary.fixedCorrupted++;
+                            details.push({
+                                action: isDryRun ? 'would_fix_corrupted' : 'fixed_corrupted',
+                                rowId: existingRow.id,
+                                sessionId: existingRow.session_id,
+                                clientSessionId: session.sessionId || null,
+                                diffs,
+                            });
+                        }
+                    } else {
+                        const prefix = extractSessionPrefix(session.sessionId, session);
+                        if (!isDryRun) {
+                            const universalSessionId = await sequenceAllocator.nextSessionId(session.sessionDate, prefix);
+                            const inserted = await insertAfeDetailRow(client, universalSessionId, normalized);
+                            details.push({
+                                action: 'inserted_missing',
+                                rowId: inserted.id,
+                                sessionId: inserted.session_id,
+                                clientSessionId: session.sessionId || null,
+                            });
+                        } else {
+                            details.push({
+                                action: 'would_insert_missing',
+                                clientSessionId: session.sessionId || null,
+                                sessionDate: session.sessionDate,
+                                prefix,
+                            });
+                        }
+                        summary.insertedMissing++;
+                    }
+
+                    await client.query(`RELEASE SAVEPOINT ${savepointName}`);
+                } catch (rowErr) {
+                    await client.query(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+                    summary.failed++;
+                    details.push({
+                        action: 'failed',
+                        clientSessionId: session.sessionId || null,
+                        error: rowErr.message,
+                    });
+                }
+            }
+
+            await client.query('COMMIT');
+
+            console.log(
+                `[AFE Reconcile] dryRun=${isDryRun} device_id=${deviceId} checked=${summary.totalChecked} exact=${summary.verifiedExact} fixed=${summary.fixedCorrupted} inserted=${summary.insertedMissing} failed=${summary.failed}`
+            );
+
+            return res.status(200).json({
+                success: true,
+                dryRun: isDryRun,
+                deviceId,
+                ngoId,
+                summary,
+                details,
+            });
+        } catch (error) {
+            await client.query('ROLLBACK');
+            console.error('[AFE Reconcile] Error reconciling sessions:', error);
+            res.status(500).json({ error: 'Failed to reconcile AFE sessions' });
         } finally {
             client.release();
         }
@@ -1095,8 +1317,15 @@ const AFEController = {
             let paramIndex = 1;
 
             if (ngoId) {
-                baseQuery += ` AND ad.ngo_id = $${paramIndex++}`;
-                params.push(ngoId);
+                const trimmedNgoId = String(ngoId).trim();
+                if (/^\d+$/.test(trimmedNgoId)) {
+                    baseQuery += ` AND ad.ngo_id = $${paramIndex++}`;
+                    params.push(parseInt(trimmedNgoId, 10));
+                } else {
+                    baseQuery += ` AND (n."NGO_name" ILIKE $${paramIndex} OR dn."NGO_name" ILIKE $${paramIndex})`;
+                    params.push(trimmedNgoId);
+                    paramIndex++;
+                }
             }
 
             if (deviceId) {
@@ -1309,8 +1538,15 @@ const AFEController = {
             let paramIndex = 1;
 
             if (ngoId) {
-                baseQuery += ` AND ad.ngo_id = $${paramIndex++}`;
-                params.push(ngoId);
+                const trimmedNgoId = String(ngoId).trim();
+                if (/^\d+$/.test(trimmedNgoId)) {
+                    baseQuery += ` AND ad.ngo_id = $${paramIndex++}`;
+                    params.push(parseInt(trimmedNgoId, 10));
+                } else {
+                    baseQuery += ` AND (n."NGO_name" ILIKE $${paramIndex} OR dn."NGO_name" ILIKE $${paramIndex})`;
+                    params.push(trimmedNgoId);
+                    paramIndex++;
+                }
             }
 
             if (deviceId) {
@@ -1500,8 +1736,15 @@ const AFEController = {
             let paramIndex = 1;
 
             if (ngoId) {
-                baseQuery += ` AND ad.ngo_id = $${paramIndex++}`;
-                params.push(ngoId);
+                const trimmedNgoId = String(ngoId).trim();
+                if (/^\d+$/.test(trimmedNgoId)) {
+                    baseQuery += ` AND ad.ngo_id = $${paramIndex++}`;
+                    params.push(parseInt(trimmedNgoId, 10));
+                } else {
+                    baseQuery += ` AND (n."NGO_name" ILIKE $${paramIndex} OR dn."NGO_name" ILIKE $${paramIndex})`;
+                    params.push(trimmedNgoId);
+                    paramIndex++;
+                }
             }
 
             if (deviceId) {
