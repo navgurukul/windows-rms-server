@@ -518,13 +518,28 @@ const AFEController = {
 
             // If matched in RMS devices table, update the serial number and mac address
             if (matchedDevice) {
-                await client.query(
-                    `UPDATE devices SET
-                        serial_number = $1,
-                        mac_address = COALESCE($2, mac_address)
-                     WHERE id = $3`,
-                    [cleanSerial, macAddress || matchedDevice.mac_address, matchedDevice.id]
+                const serialConflict = await client.query(
+                    `SELECT id FROM devices WHERE serial_number = $1 AND id != $2 LIMIT 1`,
+                    [cleanSerial, matchedDevice.id]
                 );
+
+                if (serialConflict.rows.length > 0) {
+                    console.warn(`[AFE] Skipping serial_number update for device ${matchedDevice.id}: serial ${cleanSerial} already belongs to device ${serialConflict.rows[0].id}`);
+                    if (macAddress && macAddress !== matchedDevice.mac_address) {
+                        await client.query(
+                            `UPDATE devices SET mac_address = $1 WHERE id = $2`,
+                            [macAddress, matchedDevice.id]
+                        );
+                    }
+                } else {
+                    await client.query(
+                        `UPDATE devices SET
+                            serial_number = $1,
+                            mac_address = COALESCE($2, mac_address)
+                         WHERE id = $3`,
+                        [cleanSerial, macAddress || matchedDevice.mac_address, matchedDevice.id]
+                    );
+                }
             }
 
             // 2. Upsert into afe_devices
