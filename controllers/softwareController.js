@@ -2,6 +2,7 @@ const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
 const SoftwareModel = require('../models/softwareModel.js');
+const S3SoftwareService = require('../utils/s3SoftwareService.js');
 
 const softwaresDir = path.join(__dirname, '../softwares');
 
@@ -79,12 +80,14 @@ const SoftwareController = {
             const serial_number = req.query.serial_number || req.query.serialNumber;
             const device_id = req.query.device_id || req.query.deviceId || req.query.id;
             const mac_address = req.query.mac_address || req.query.macAddress;
+            const isPeek =
+                String(req.query.peek || req.query.dryRun || '').toLowerCase() === 'true' ||
+                req.query.pagination !== undefined;
 
-            const notInstalledSoftwares = await SoftwareModel.getNotInstalledSoftwares({
-                serial_number,
-                device_id,
-                mac_address
-            });
+            const notInstalledSoftwares = await SoftwareModel.getNotInstalledSoftwares(
+                { serial_number, device_id, mac_address },
+                { clientIp: req.ip, recordOffers: !isPeek }
+            );
             return res.json(notInstalledSoftwares);
         } catch (error) {
             console.error('Error fetching not installed softwares:', error);
@@ -175,24 +178,49 @@ const SoftwareController = {
                 return res.status(400).json({ error: 'wingetId or an uploaded file is required' });
             }
 
-            // Enforce physical installer presence for rms-repository source
-            if (effectiveSource === 'rms-repository') {
-                const targetFilePath = path.join(softwaresDir, effectiveWingetId);
-                const existsOnDisk = fs.existsSync(targetFilePath);
+            // Enforce physical installer presence for rms-repository source (S3 or local)
+            const s3Enabled = S3SoftwareService.isS3Enabled();
+            let s3UploadResult = null;
+            let s3HeadResult = null;
 
-                if (!uploadedFile && !existsOnDisk) {
+            if (effectiveSource === 'rms-repository') {
+                if (!S3SoftwareService.sanitizeRelativePath(effectiveWingetId)) {
                     cleanupUploadedFile();
                     return res.status(400).json({
-                        error: `Physical installer file is required for rms-repository. No uploaded file received for "${effectiveWingetId}".`
+                        error: `Invalid wingetId/filename "${effectiveWingetId}" for rms-repository.`
                     });
                 }
 
-                // If file was uploaded with original name but effectiveWingetId is different, rename to match effectiveWingetId
-                if (uploadedFile && uploadedFile.filename !== effectiveWingetId) {
-                    if (uploadedFile.path !== targetFilePath) {
-                        fs.renameSync(uploadedFile.path, targetFilePath);
-                        uploadedFile.path = targetFilePath;
-                        uploadedFile.filename = effectiveWingetId;
+                if (s3Enabled) {
+                    if (!uploadedFile) {
+                        s3HeadResult = await S3SoftwareService.headSoftwareObject(effectiveWingetId);
+                        const targetFilePath = path.join(softwaresDir, effectiveWingetId);
+                        const existsLocally = S3SoftwareService.getStorageConfig().localFallback && fs.existsSync(targetFilePath);
+                        if (!s3HeadResult.exists && !existsLocally) {
+                            cleanupUploadedFile();
+                            return res.status(400).json({
+                                error: `Physical installer file is required for rms-repository. No uploaded file received and "${effectiveWingetId}" was not found in S3.`
+                            });
+                        }
+                    }
+                } else {
+                    const targetFilePath = path.join(softwaresDir, effectiveWingetId);
+                    const existsOnDisk = fs.existsSync(targetFilePath);
+
+                    if (!uploadedFile && !existsOnDisk) {
+                        cleanupUploadedFile();
+                        return res.status(400).json({
+                            error: `Physical installer file is required for rms-repository. No uploaded file received for "${effectiveWingetId}".`
+                        });
+                    }
+
+                    // If file was uploaded with original name but effectiveWingetId is different, rename to match effectiveWingetId
+                    if (uploadedFile && uploadedFile.filename !== effectiveWingetId) {
+                        if (uploadedFile.path !== targetFilePath) {
+                            fs.renameSync(uploadedFile.path, targetFilePath);
+                            uploadedFile.path = targetFilePath;
+                            uploadedFile.filename = effectiveWingetId;
+                        }
                     }
                 }
             }
@@ -236,33 +264,69 @@ const SoftwareController = {
                 effectiveInstallerType = lowerName.endsWith('.msi') ? 'msi' : 'custom_exe';
             }
 
-            const newSoftware = await SoftwareModel.create({
-                softwareName: softwareName.trim(),
-                wingetId: effectiveWingetId,
-                source: effectiveSource,
-                isGlobal: parseBoolean(isGlobal),
-                installerType: effectiveInstallerType,
-                silentArgs: parsedSilentArgs,
-                runAs: runAs ? String(runAs).trim() : undefined,
-                elevation: elevation ? String(elevation).trim() : undefined,
-                preInstallScript,
-                postInstallScript,
-                customInstallScript,
-                processNameToWait,
-                timeoutSeconds: parseNumber(timeoutSeconds),
-                successExitCodes,
-                isPortable: parseBoolean(isPortable),
-                isActive: parseBoolean(isActive),
-                isTesting: parseBoolean(isTesting !== undefined ? isTesting : is_testing) ?? false
-            });
+            // Stream uploaded installer directly to S3 and clean up temp disk file on EC2
+            if (s3Enabled && uploadedFile && effectiveSource === 'rms-repository') {
+                s3UploadResult = await S3SoftwareService.uploadFileToS3(uploadedFile.path, effectiveWingetId);
+                cleanupUploadedFile();
+            }
+
+            let newSoftware;
+            try {
+                newSoftware = await SoftwareModel.create({
+                    softwareName: softwareName.trim(),
+                    wingetId: effectiveWingetId,
+                    source: effectiveSource,
+                    isGlobal: parseBoolean(isGlobal),
+                    installerType: effectiveInstallerType,
+                    silentArgs: parsedSilentArgs,
+                    runAs: runAs ? String(runAs).trim() : undefined,
+                    elevation: elevation ? String(elevation).trim() : undefined,
+                    preInstallScript,
+                    postInstallScript,
+                    customInstallScript,
+                    processNameToWait,
+                    timeoutSeconds: parseNumber(timeoutSeconds),
+                    successExitCodes,
+                    isPortable: parseBoolean(isPortable),
+                    isActive: parseBoolean(isActive),
+                    isTesting: parseBoolean(isTesting !== undefined ? isTesting : is_testing) ?? false
+                });
+            } catch (dbErr) {
+                if (s3UploadResult) {
+                    S3SoftwareService.deleteSoftwareObject(effectiveWingetId).catch(() => {});
+                }
+                throw dbErr;
+            }
+
+            let uploadedFileMeta;
+            if (s3UploadResult) {
+                uploadedFileMeta = {
+                    filename: effectiveWingetId,
+                    size: s3UploadResult.size,
+                    path: `/softwares/${effectiveWingetId}`,
+                    storage: 's3',
+                    s3Key: s3UploadResult.key
+                };
+            } else if (s3HeadResult && s3HeadResult.exists) {
+                uploadedFileMeta = {
+                    filename: effectiveWingetId,
+                    size: s3HeadResult.contentLength,
+                    path: `/softwares/${effectiveWingetId}`,
+                    storage: 's3',
+                    s3Key: s3HeadResult.key
+                };
+            } else if (uploadedFile || (effectiveSource === 'rms-repository' && fs.existsSync(path.join(softwaresDir, effectiveWingetId)))) {
+                uploadedFileMeta = {
+                    filename: effectiveWingetId,
+                    size: uploadedFile ? uploadedFile.size : fs.statSync(path.join(softwaresDir, effectiveWingetId)).size,
+                    path: `/softwares/${effectiveWingetId}`,
+                    storage: 'local'
+                };
+            }
 
             return res.status(201).json({
                 ...newSoftware,
-                uploadedFile: (uploadedFile || (effectiveSource === 'rms-repository' && fs.existsSync(path.join(softwaresDir, effectiveWingetId)))) ? {
-                    filename: effectiveWingetId,
-                    size: uploadedFile ? uploadedFile.size : fs.statSync(path.join(softwaresDir, effectiveWingetId)).size,
-                    path: `/softwares/${effectiveWingetId}`
-                } : undefined
+                uploadedFile: uploadedFileMeta
             });
         } catch (error) {
             cleanupUploadedFile();
@@ -352,13 +416,94 @@ const SoftwareController = {
 
     addHistory: async (req, res) => {
         try {
-            const { serial_number, software_name, isSuccessful } = req.body;
-            const history = await SoftwareModel.addHistory(serial_number, software_name, isSuccessful);
+            const serial_number = req.body.serial_number ?? req.body.serialNumber;
+            const device_id = req.body.device_id ?? req.body.deviceId;
+            const mac_address = req.body.mac_address ?? req.body.macAddress;
+            const software_name = req.body.software_name ?? req.body.softwareName;
+            const isSuccessful = req.body.isSuccessful !== undefined ? req.body.isSuccessful : req.body.is_successful;
+
+            if (!software_name || !String(software_name).trim()) {
+                return res.status(400).json({ error: 'software_name is required' });
+            }
+            if (!serial_number && !device_id && !mac_address) {
+                return res.status(400).json({ error: 'serial_number, device_id, or mac_address is required' });
+            }
+
+            const history = await SoftwareModel.addHistory(
+                { serial_number, device_id, mac_address },
+                software_name,
+                isSuccessful
+            );
+            if (!history) {
+                return res.status(404).json({ error: 'Device not found for provided identifier' });
+            }
             res.json(history);
         }
         catch (error) {
             console.error('Error adding history:', error);
             res.status(500).json({ error: 'Failed to add history' });
+        }
+    },
+
+    getGuardStatus: async (req, res) => {
+        try {
+            const { serial_number } = req.params;
+            if (!serial_number) {
+                return res.status(400).json({ error: 'Serial number is required' });
+            }
+            const status = await SoftwareModel.getGuardStatus(serial_number);
+            if (!status) {
+                return res.status(404).json({ error: 'Device not found' });
+            }
+            return res.json(status);
+        } catch (error) {
+            console.error('Error fetching software guard status:', error);
+            res.status(500).json({ error: 'Failed to fetch software guard status' });
+        }
+    },
+
+    resetGuards: async (req, res) => {
+        try {
+            const {
+                serial_number,
+                serialNumber,
+                device_id,
+                deviceId,
+                software_name,
+                softwareName,
+                clear_failed_history,
+                clearFailedHistory
+            } = req.body || {};
+
+            const effectiveSerial = serial_number || serialNumber;
+            const effectiveDeviceId = device_id || deviceId;
+            const effectiveSoftware = software_name || softwareName;
+            const clearFailed = Boolean(clear_failed_history ?? clearFailedHistory);
+
+            if (!effectiveSerial && !effectiveDeviceId && !effectiveSoftware) {
+                return res.status(400).json({
+                    error: 'Provide at least one filter: serial_number, device_id, or software_name'
+                });
+            }
+
+            const result = await SoftwareModel.resetGuards({
+                serial_number: effectiveSerial,
+                device_id: effectiveDeviceId,
+                software_name: effectiveSoftware,
+                clear_failed_history: clearFailed
+            });
+
+            if (!result.found) {
+                return res.status(404).json({ error: 'Device not found' });
+            }
+
+            return res.json({
+                message: 'Software dispatch guards reset successfully',
+                ...result
+            });
+        } catch (error) {
+            console.error('Error resetting software guards:', error);
+            res.status(500).json({ error: 'Failed to reset software guards' });
         }
     },
 
