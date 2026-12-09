@@ -8,6 +8,8 @@ router.get('/assignments', SoftwareController.getAssignments);
 router.get('/notInstalled', SoftwareController.getNotInstalledSoftwares);
 router.post('/addHistory', SoftwareController.addHistory);
 router.get('/history/:serial_number', SoftwareController.getInstallationHistory);
+router.get('/guards/:serial_number', SoftwareController.getGuardStatus);
+router.post('/guards/reset', SoftwareController.resetGuards);
 
 // Software management endpoints
 router.get('/:id', SoftwareController.getSoftwareById);

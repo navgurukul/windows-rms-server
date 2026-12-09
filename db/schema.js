@@ -1,4 +1,4 @@
-import { pgTable, unique, serial, varchar, boolean, timestamp, foreignKey, integer, numeric, text, jsonb } from "drizzle-orm/pg-core"
+import { pgTable, unique, index, serial, varchar, boolean, timestamp, foreignKey, integer, numeric, text, jsonb } from "drizzle-orm/pg-core"
 import { relations } from "drizzle-orm/relations";
 import { sql } from "drizzle-orm"
 
@@ -78,6 +78,24 @@ export const softwaresInstalled = pgTable("softwares_installed", {
         foreignColumns: [devices.id],
         name: "softwares_installed_device_id_fkey"
     }),
+]);
+
+export const softwareDispatchLogs = pgTable("software_dispatch_logs", {
+    id: serial().primaryKey().notNull(),
+    deviceId: integer("device_id"),
+    serialNumber: varchar("serial_number", { length: 100 }),
+    softwareName: varchar("software_name", { length: 255 }).notNull(),
+    eventType: varchar("event_type", { length: 30 }).notNull().default('offer'),
+    clientIp: varchar("client_ip", { length: 100 }),
+    createdAt: timestamp("created_at", { mode: 'string' }).default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    foreignKey({
+        columns: [table.deviceId],
+        foreignColumns: [devices.id],
+        name: "software_dispatch_logs_device_id_fkey"
+    }).onDelete("cascade"),
+    index("idx_software_dispatch_device_sw").on(table.deviceId, table.softwareName, table.eventType),
+    index("idx_software_dispatch_created_at").on(table.createdAt),
 ]);
 
 export const wallpapers = pgTable("wallpapers", {

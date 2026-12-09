@@ -38,6 +38,8 @@ const afeRoutes = require('./routes/afeRoutes');
 
 // Import authentication middleware
 const { verifyApiKey } = require('./middleware/auth');
+const { softwareDownloadMiddleware } = require('./middleware/softwareDownloadMiddleware');
+const S3SoftwareService = require('./utils/s3SoftwareService');
 
 // Import database initialization
 const { pool, createSoftwareSeeder } = require('./config/database');
@@ -61,9 +63,9 @@ app.set('trust proxy', true);
 app.use(limiter);
 app.use(logger);
 
-// Serve wallpapers and softwares directories as static files (public)
+// Serve wallpapers locally; offload /softwares to S3/CloudFront via 302 redirect (with optional local fallback)
 app.use('/wallpapers', express.static(path.join(__dirname, 'wallpapers')));
-app.use('/softwares', express.static(path.join(__dirname, 'softwares')));
+app.use('/softwares', softwareDownloadMiddleware, express.static(path.join(__dirname, 'softwares')));
 
 // Auth status route (public)
 app.use('/api/auth', authRoutes);
@@ -97,8 +99,12 @@ async function startServer() {
     await createSoftwareSeeder();
 
     app.listen(PORT, () => {
+      const storageCfg = S3SoftwareService.getStorageConfig();
       console.log(`Server running on port ${PORT}`);
       console.log(`Database ready`);
+      console.log(
+        `[SoftwaresStorage] mode=${storageCfg.mode} bucket=${storageCfg.bucket || 'none'} prefix=${storageCfg.prefix} cdn=${storageCfg.cdnBaseUrl || 'none'} localFallback=${storageCfg.localFallback}`
+      );
       // Start log cleanup scheduler
       scheduleLogCleanup();
       // Pre-warm SAMA school registry cache (non-blocking)
