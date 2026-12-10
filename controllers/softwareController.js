@@ -3,6 +3,7 @@ const fs = require('fs');
 const multer = require('multer');
 const SoftwareModel = require('../models/softwareModel.js');
 const S3SoftwareService = require('../utils/s3SoftwareService.js');
+const { detectInstallerType } = require('../utils/installerSniffer.js');
 
 const softwaresDir = path.join(__dirname, '../softwares');
 
@@ -260,8 +261,10 @@ const SoftwareController = {
             // Default installerType if file uploaded and installerType not set
             let effectiveInstallerType = installerType ? String(installerType).trim() : undefined;
             if (!effectiveInstallerType && uploadedFile) {
+                // Look inside the file (NSIS / Inno / MSI) so the agent gets the right silent switch.
+                // 'custom_exe' has no default switch and makes NSIS/Inno installers hang until the watchdog kills them.
                 const lowerName = uploadedFile.filename.toLowerCase();
-                effectiveInstallerType = lowerName.endsWith('.msi') ? 'msi' : 'custom_exe';
+                effectiveInstallerType = detectInstallerType(uploadedFile.path) || (lowerName.endsWith('.msi') ? 'msi' : 'custom_exe');
             }
 
             // Stream uploaded installer directly to S3 and clean up temp disk file on EC2

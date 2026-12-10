@@ -1,5 +1,6 @@
 const { pool } = require('../config/database');
 const DeviceModel = require('./deviceModel');
+const SoftwareOfferRules = require('../utils/softwareOfferRules');
 
 // In-memory fallback for offer tracking ONLY when software_dispatch_logs table
 // has not been migrated yet (PostgreSQL error 42P01).
@@ -232,6 +233,7 @@ const SoftwareModel = {
         );
 
         const offerLogs = await fetchDeviceOfferLogs(deviceId);
+        const blockedAgentVersions = SoftwareOfferRules.getBlockedAgentVersions();
 
         const result = allSoftwares.filter(software => {
             // Check if software is active
@@ -255,6 +257,12 @@ const SoftwareModel = {
             // Check if software is applicable
             const isApplicable = software.is_global || donorSoftwareIds.has(software.id) || ngoSoftwareIds.has(software.id);
             if (!isApplicable) return false;
+
+            // Agent builds 1.4.1/1.4.2 download the whole installer and then crash before
+            // running it (undeclared `silentArgs`). Do not offer such installers to them.
+            if (SoftwareOfferRules.shouldHoldBackRepoInstaller(software, deviceDetails.rms_version, blockedAgentVersions)) {
+                return false;
+            }
 
             const normalizedSwName = normalizeSoftwareName(software.software_name);
 
@@ -338,14 +346,7 @@ const SoftwareModel = {
             isPortable: s.is_portable,
             is_testing: Boolean(s.is_testing),
             isTesting: Boolean(s.is_testing),
-            installer_type: s.installer_type || (
-                s.source === 'rms-repository' ? (
-                    ((s.software_name && (s.software_name.toLowerCase().includes('inno') || s.software_name.toLowerCase().includes('aitutor'))) ||
-                     (s.winget_id && (s.winget_id.toLowerCase().includes('inno') || s.winget_id.toLowerCase().includes('aitutor'))))
-                        ? 'inno'
-                        : (s.winget_id && s.winget_id.toLowerCase().endsWith('.msi') ? 'msi' : 'custom_exe')
-                ) : (s.source === 'script' ? 'script' : 'winget')
-            ),
+            installer_type: SoftwareOfferRules.resolveInstallerType(s),
             silent_args: s.silent_args || {},
             run_as: s.run_as || 'system',
             elevation: s.elevation || 'highest',
