@@ -34,9 +34,9 @@ function getGuardConfig() {
 
     return {
         maxFailedAttempts: parseNonNegativeInt(process.env.SOFTWARE_MAX_FAILED_ATTEMPTS, 3),
-        retryCooldownMinutes: parseNonNegativeInt(process.env.SOFTWARE_RETRY_COOLDOWN_MINUTES, 60),
-        maxOffersPerDevice: parseNonNegativeInt(process.env.SOFTWARE_MAX_OFFERS_PER_DEVICE, 3),
-        offerCooldownMinutes: parseNonNegativeInt(process.env.SOFTWARE_OFFER_COOLDOWN_MINUTES, 30),
+        retryCooldownMinutes: parseNonNegativeInt(process.env.SOFTWARE_RETRY_COOLDOWN_MINUTES, 15),
+        maxOffersPerDevice: parseNonNegativeInt(process.env.SOFTWARE_MAX_OFFERS_PER_DEVICE, 5),
+        offerCooldownMinutes: parseNonNegativeInt(process.env.SOFTWARE_OFFER_COOLDOWN_MINUTES, 10),
         blockedRepoAgentVersions,
     };
 }
@@ -225,9 +225,11 @@ const SoftwareModel = {
             // Already installed
             if (attempts.some(a => a.issuccessful === true)) return false;
 
-            // Failed-attempt cap & cooldown
+            const isUpgradePkg = String(software.software_name || '').toLowerCase().includes('upgrade');
+
+            // Failed-attempt cap & cooldown (exempt upgrade packages from permanent cap so older laptops keep retrying)
             const failed = attempts.filter(a => a.issuccessful !== true);
-            if (guard.maxFailedAttempts > 0 && failed.length >= guard.maxFailedAttempts) {
+            if (!isUpgradePkg && guard.maxFailedAttempts > 0 && failed.length >= guard.maxFailedAttempts) {
                 console.warn(`[SoftwareGuard] Blocking "${software.software_name}" for ${deviceDetails.serial_number}: ${failed.length}/${guard.maxFailedAttempts} failed.`);
                 return false;
             }
@@ -238,7 +240,7 @@ const SoftwareModel = {
 
             // Offer cap & cooldown (catches crashes before addHistory is called)
             const offers = offerLogs.filter(o => normalizeSoftwareName(o.software_name) === normName);
-            if (guard.maxOffersPerDevice > 0 && offers.length >= guard.maxOffersPerDevice) {
+            if (!isUpgradePkg && guard.maxOffersPerDevice > 0 && offers.length >= guard.maxOffersPerDevice) {
                 console.warn(`[SoftwareGuard] Blocking "${software.software_name}" for ${deviceDetails.serial_number}: ${offers.length}/${guard.maxOffersPerDevice} offers exhausted.`);
                 return false;
             }
