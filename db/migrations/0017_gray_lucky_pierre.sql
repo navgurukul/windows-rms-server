@@ -1,0 +1,1 @@
+CREATE INDEX "idx_laptop_tracking_device_id" ON "laptop_tracking" USING btree ("device_id","timestamp");

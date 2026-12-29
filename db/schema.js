@@ -42,6 +42,7 @@ export const laptopTracking = pgTable("laptop_tracking", {
         foreignColumns: [devices.id],
         name: "laptop_tracking_device_id_fkey"
     }),
+    index("idx_laptop_tracking_device_id").on(table.deviceId, table.timestamp),
 ]);
 
 export const softwares = pgTable("softwares", {
